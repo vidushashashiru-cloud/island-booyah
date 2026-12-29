@@ -1,0 +1,10 @@
+bun.lock
+bunfig.toml
+package.json
+client
+server
+drizzle
+AGENTS.md
+DATA-PLAN.md
+space.json
+tsconfig.base.json
