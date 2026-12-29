@@ -261,25 +261,24 @@ const actions = {
   },
 };
 
-export default async function handler(req, res) {
+export const config = { runtime: "edge" };
+
+export default async function handler(req) {
   if (req.method !== "POST") {
-    res.status(405).json({ error: "method not allowed" });
-    return;
+    return Response.json({ error: "method not allowed" }, { status: 405 });
   }
   try {
-    const body = typeof req.body === "string" ? JSON.parse(req.body) : (req.body ?? {});
+    const body = await req.json().catch(() => ({}));
     const fn = actions[body.action];
     if (!fn) {
-      res.status(400).json({ error: `unknown action ${body.action}` });
-      return;
+      return Response.json({ error: `unknown action ${body.action}` }, { status: 400 });
     }
     const args = body.args ?? {};
     if (typeof args.guestId !== "string" || args.guestId.length < 4 || args.guestId.length > 64) {
-      res.status(400).json({ error: "bad guestId" });
-      return;
+      return Response.json({ error: "bad guestId" }, { status: 400 });
     }
-    res.status(200).json({ data: fn(args) });
+    return Response.json({ data: fn(args) });
   } catch (err) {
-    res.status(500).json({ error: String(err?.message ?? err) });
+    return Response.json({ error: String(err?.message ?? err) }, { status: 500 });
   }
 }
