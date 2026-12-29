@@ -1,0 +1,1 @@
+{"installCommand":"true","buildCommand":"true","outputDirectory":"vercel","rewrites":[{"source":"/actions","destination":"/api/actions"}]}
