@@ -1,0 +1,8 @@
+{
+  "description": "A 3D cartoon online multiplayer game for up to 6 players, like Free Fire, with voice chat while playing and Google account login.",
+  "entry": "client/dist/index.html",
+  "name": "Online Game",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "online-game"
+}
