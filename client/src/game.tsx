@@ -350,6 +350,13 @@ export function Game({ code, guestId, roomRef, onExit }: {
     };
     let camYaw = me.ry + Math.PI;
     let camPitch = 0.32;
+    // Free Fire-style shoulder aim: the camera sits over the character's
+    // right shoulder, so the character renders left of screen centre and
+    // the centre crosshair has a clear view beside them. The offset scales
+    // with aspect so the character lands at roughly the same screen spot
+    // (about a quarter from the left) on portrait phones and landscape.
+    const shoulderFor = (dist: number): number =>
+      Math.min(3.0, Math.max(1.15, 0.52 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect * dist));
     const myRig = makeCharacter(me0?.color ?? "#fb4d6d", me0?.name ?? "You");
     scene.add(myRig.group);
 
@@ -436,6 +443,10 @@ export function Game({ code, guestId, roomRef, onExit }: {
       if (now < me.reloadUntil) return;
       if (me.ammo <= 0) { me.reloadUntil = now + 1200; me.ammo = 30; beep(500, 0.12, "square", 0.05); return; }
       if (now - me.lastShot < 190) return;
+      // Aim where the crosshair points: face the camera's forward direction
+      // (the crosshair sits beside the character, over the right shoulder),
+      // not wherever the character happened to be running.
+      me.ry = Math.atan2(-Math.sin(camYaw), -Math.cos(camYaw));
       me.lastShot = now;
       me.ammo -= 1;
       if (me.ammo <= 0) { me.reloadUntil = now + 1200; me.ammo = 30; }
@@ -454,7 +465,13 @@ export function Game({ code, guestId, roomRef, onExit }: {
         const score = dist + diff * 14;
         if (score < bestScore) { bestScore = score; best = f; }
       }
-      const from = new THREE.Vector3(me.x + Math.sin(me.ry) * 0.8, 1.65 + me.y, me.z + Math.cos(me.ry) * 0.8);
+      // Tracer starts at the gun tip (local 0.52, 1.37, 1.25 rotated by ry),
+      // ahead of the body, so shots never pass through the character.
+      const from = new THREE.Vector3(
+        me.x + Math.cos(me.ry) * 0.52 + Math.sin(me.ry) * 1.25,
+        1.52 + me.y,
+        me.z - Math.sin(me.ry) * 0.52 + Math.cos(me.ry) * 1.25,
+      );
       if (best) {
         me.ry = Math.atan2(best.x - me.x, best.z - me.z);
         const dist = Math.hypot(best.x - me.x, best.z - me.z);
@@ -485,7 +502,14 @@ export function Game({ code, guestId, roomRef, onExit }: {
           }
         }
       } else {
-        const to = new THREE.Vector3(me.x + Math.sin(me.ry) * 26, 1.5, me.z + Math.cos(me.ry) * 26);
+        // No target: the shot converges on the crosshair ray — the line
+        // through the shoulder-offset look point, beside the character.
+        const shoulder = shoulderFor(10.5);
+        const to = new THREE.Vector3(
+          me.x + Math.cos(camYaw) * shoulder - Math.sin(camYaw) * 26,
+          1.5,
+          me.z - Math.sin(camYaw) * shoulder - Math.cos(camYaw) * 26,
+        );
         spawnTracer(from, to, "#fde047");
       }
     };
@@ -704,11 +728,18 @@ export function Game({ code, guestId, roomRef, onExit }: {
         myRig.group.rotation.y = me.ry;
         animateRig(myRig, me.moving, dt, me.alive, me.hp);
         const camDist = me.alive ? 10.5 : 15;
-        const cx = me.x + Math.sin(camYaw) * Math.cos(camPitch) * camDist;
-        const cz = me.z + Math.cos(camYaw) * Math.cos(camPitch) * camDist;
+        // Shoulder offset: shift both the camera and its look target to the
+        // character's right by the same amount, so the view direction stays
+        // parallel to the aim direction while the character sits left of
+        // centre and the crosshair (screen centre) clears their body.
+        const shoulder = shoulderFor(camDist);
+        const camRightX = Math.cos(camYaw);
+        const camRightZ = -Math.sin(camYaw);
+        const cx = me.x + camRightX * shoulder + Math.sin(camYaw) * Math.cos(camPitch) * camDist;
+        const cz = me.z + camRightZ * shoulder + Math.cos(camYaw) * Math.cos(camPitch) * camDist;
         const cy = 1.8 + Math.sin(camPitch) * camDist;
         camera.position.lerp(new THREE.Vector3(cx, cy, cz), Math.min(1, dt * 9));
-        camera.lookAt(me.x, 1.7 + me.y, me.z);
+        camera.lookAt(me.x + camRightX * shoulder, 1.7 + me.y, me.z + camRightZ * shoulder);
 
         // Tracers cleanup
         for (let i = tracers.length - 1; i >= 0; i--) {
@@ -939,10 +970,11 @@ export function Game({ code, guestId, roomRef, onExit }: {
         </div>
       </div>
 
-      {/* Crosshair + hit marker */}
+      {/* Crosshair + hit marker — screen centre, beside the character
+          (the shoulder camera keeps the character left of centre) */}
       {!hud.dead && !hud.winner && (
-        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-white/90">
-          <Crosshair size={26} strokeWidth={2.4} />
+        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-white drop-shadow-[0_1px_2px_rgba(6,20,40,0.9)]">
+          <Crosshair size={30} strokeWidth={2.4} />
           {showHit && <div className="absolute inset-0 flex items-center justify-center text-xl font-black text-[#facc15]">✕</div>}
         </div>
       )}
