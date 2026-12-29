@@ -70,7 +70,10 @@ const member = (room, guestId) => room?.players.find((p) => p.playerKey === gues
 const actions = {
   getProfile(args) {
     const p = store.profiles.get(args.guestId);
-    return { profile: p ? { name: p.name, color: p.color, wins: p.wins, kills: p.kills, matches: p.matches } : null };
+    if (!p) return { profile: null };
+    // Level/XP: +20/match, +10/kill, +50/win; 100 XP per level.
+    const xp = p.matches * 20 + p.kills * 10 + p.wins * 50;
+    return { profile: { name: p.name, color: p.color, wins: p.wins, kills: p.kills, matches: p.matches, xp, level: Math.floor(xp / 100) + 1, xpInLevel: xp % 100, xpForNextLevel: 100 } };
   },
 
   createRoom(args) {
