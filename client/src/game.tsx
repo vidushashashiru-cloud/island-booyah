@@ -1015,6 +1015,7 @@ export function Game({ code, guestId, roomRef, onExit }: {
             <div className="mt-3 flex justify-center gap-4 text-sm font-bold text-white">
               <span>💥 Kills: {hud.kills}</span>
               <span>⏱ {mm}:{ss}</span>
+              <span className="text-[#facc15]">⭐ +{20 + hud.kills * 10 + (hud.iWon ? 50 : 0)} XP</span>
             </div>
             <button type="button" onClick={onExit}
               className="mt-5 w-full rounded-2xl bg-[#fb4d6d] py-3 text-lg font-black text-white active:scale-[0.98]">

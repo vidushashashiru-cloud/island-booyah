@@ -123,6 +123,10 @@ export function App() {
   }
 
   const stats = profile.data?.profile;
+  // Level/XP derived from saved stats: +20/match, +10/kill, +50/win, 100 XP per level.
+  const xp = stats ? (stats.xp ?? stats.matches * 20 + stats.kills * 10 + stats.wins * 50) : 0;
+  const level = stats ? (stats.level ?? Math.floor(xp / 100) + 1) : 1;
+  const xpInLevel = stats ? (stats.xpInLevel ?? xp % 100) : 0;
 
   return (
     <div className="min-h-screen game-font text-white" style={{ background: "linear-gradient(180deg,#0ea5e9 0%,#38bdf8 34%,#0b1e3a 34.2%,#0b1e3a 100%)" }}>
@@ -137,11 +141,23 @@ export function App() {
           <p className="mt-1 text-sm font-bold text-white/95">
             3D cartoon battle · උපරිම 6 දෙනෙක් · කතා කර කර ගහන්න 🎤
           </p>
-          {stats && stats.matches > 0 && (
-            <div className="mt-3 flex justify-center gap-2 text-xs font-black">
-              <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">🏆 Wins {stats.wins}</span>
-              <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">💥 Kills {stats.kills}</span>
-              <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">🎮 Matches {stats.matches}</span>
+          {stats && (
+            <div className="mx-auto mt-3 max-w-xs">
+              <div className="flex items-center justify-center gap-2 text-xs font-black">
+                <span className="rounded-full bg-[#facc15] px-3 py-1 text-[#0b1e3a]">⭐ Level {level}</span>
+                <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">{xp} XP</span>
+              </div>
+              <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-[#0b1e3a]/70" role="progressbar" aria-valuenow={xpInLevel} aria-valuemin={0} aria-valuemax={100} aria-label={`Level ${level} progress`}>
+                <div className="h-full rounded-full bg-[#facc15] transition-all" style={{ width: `${xpInLevel}%` }} />
+              </div>
+              <div className="mt-1 text-[11px] font-bold text-white/90">Level {level + 1} ට තව {100 - xpInLevel} XP</div>
+              {stats.matches > 0 && (
+                <div className="mt-2 flex justify-center gap-2 text-xs font-black">
+                  <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">🏆 Wins {stats.wins}</span>
+                  <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">💥 Kills {stats.kills}</span>
+                  <span className="rounded-full bg-[#0b1e3a]/70 px-3 py-1">🎮 Matches {stats.matches}</span>
+                </div>
+              )}
             </div>
           )}
         </div>

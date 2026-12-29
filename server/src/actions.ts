@@ -19,6 +19,13 @@ const BOT_NAMES = ["Kavindu", "Nimal", "Sahan", "Tharindu", "Chamara", "Ruwan"];
 const BOT_COLORS = ["#38bdf8", "#4ade80", "#facc15", "#a78bfa", "#fb923c", "#f472b6"];
 const MAX_PLAYERS = 6;
 
+// Level/XP system, derived from saved stats so no migration is needed:
+// +20 XP per match, +10 XP per kill, +50 XP per win; 100 XP per level.
+export function levelForStats(wins: number, kills: number, matches: number) {
+  const xp = matches * 20 + kills * 10 + wins * 50;
+  return { xp, level: Math.floor(xp / 100) + 1, xpInLevel: xp % 100, xpForNextLevel: 100 };
+}
+
 // Identity comes from the verified viewer; the guest id only names
 // share-link guests who have no verified identity.
 function playerKey(ctx: Ctx, guest: string): string {
@@ -126,13 +133,15 @@ export const Actions = {
       profile: z.object({
         name: z.string(), color: z.string(),
         wins: z.number(), kills: z.number(), matches: z.number(),
+        xp: z.number(), level: z.number(),
+        xpInLevel: z.number(), xpForNextLevel: z.number(),
       }).nullable(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const [row] = await db.select().from(schema.profiles)
         .where(eq(schema.profiles.id, playerKey(ctx, args.guestId)));
-      return { profile: row ? { name: row.name, color: row.color, wins: row.wins, kills: row.kills, matches: row.matches } : null };
+      return { profile: row ? { name: row.name, color: row.color, wins: row.wins, kills: row.kills, matches: row.matches, ...levelForStats(row.wins, row.kills, row.matches) } : null };
     },
   }),
 
