@@ -3,7 +3,7 @@
 // The client POSTs { action, args } to ./actions and expects { data } back
 // (vercel.json rewrites /actions to this function).
 //
-// Storage is in-memory on the warm function instance: rooms, chat, voice
+// Storage is in-memory on the warm Node function instance (single region): rooms, chat, voice
 // clips and profiles live only as long as the instance does, and concurrent
 // instances do not share state. That is fine for casual play with bots or a
 // few friends, but durable/shared storage (e.g. Upstash Redis) is the next
@@ -261,24 +261,25 @@ const actions = {
   },
 };
 
-export const config = { runtime: "edge" };
-
-export default async function handler(req) {
+export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return Response.json({ error: "method not allowed" }, { status: 405 });
+    res.status(405).json({ error: "method not allowed" });
+    return;
   }
   try {
-    const body = await req.json().catch(() => ({}));
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : (req.body ?? {});
     const fn = actions[body.action];
     if (!fn) {
-      return Response.json({ error: `unknown action ${body.action}` }, { status: 400 });
+      res.status(400).json({ error: `unknown action ${body.action}` });
+      return;
     }
     const args = body.args ?? {};
     if (typeof args.guestId !== "string" || args.guestId.length < 4 || args.guestId.length > 64) {
-      return Response.json({ error: "bad guestId" }, { status: 400 });
+      res.status(400).json({ error: "bad guestId" });
+      return;
     }
-    return Response.json({ data: fn(args) });
+    res.status(200).json({ data: fn(args) });
   } catch (err) {
-    return Response.json({ error: String(err?.message ?? err) }, { status: 500 });
+    res.status(500).json({ error: String(err?.message ?? err) });
   }
 }
