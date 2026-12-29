@@ -54,8 +54,32 @@ export function App() {
     enabled: !!roomCode,
     refetchInterval: roomCode ? 650 : false,
   });
-  const room = roomQuery.data?.room ?? null;
+  // Keep the last known room through transient null polls (e.g. a request
+  // landing on a cold server instance). Dropping straight to null unmounted
+  // the game and kicked players back to the lobby mid-room. Only give up
+  // after ~10s of consecutive nulls.
+  const lastRoomRef = useRef<Room | null>(null);
+  const nullPollsRef = useRef(0);
+  const lastPollAtRef = useRef(0);
+  const polledRoom = roomQuery.data?.room ?? null;
+  if (polledRoom) {
+    lastRoomRef.current = polledRoom;
+    nullPollsRef.current = 0;
+  } else if (roomCode && roomQuery.data && lastPollAtRef.current !== roomQuery.dataUpdatedAt) {
+    nullPollsRef.current += 1;
+  }
+  lastPollAtRef.current = roomQuery.dataUpdatedAt;
+  const room = polledRoom ?? (nullPollsRef.current < 15 ? lastRoomRef.current : null);
+  const reconnecting = !!roomCode && !polledRoom && !!room;
   roomRef.current = room;
+  useEffect(() => {
+    if (roomCode && roomQuery.data && !polledRoom && nullPollsRef.current >= 15) {
+      lastRoomRef.current = null;
+      nullPollsRef.current = 0;
+      setRoomCode(null);
+      setError("Room එක හම්බවුණේ නෑ. Code එක check කරලා ආයෙත් join වෙන්න.");
+    }
+  }, [roomCode, roomQuery.data, polledRoom]);
 
   const invalidateRoom = () => void queryClient.invalidateQueries({ queryKey: ["room"] });
 
@@ -65,14 +89,14 @@ export function App() {
       if (quick) await api.startMatch({ guestId, code });
       return code;
     },
-    onSuccess: (code) => { setRoomCode(code); setError(""); },
+    onSuccess: (code) => { lastRoomRef.current = null; nullPollsRef.current = 0; setRoomCode(code); setError(""); },
     onError: () => setError("Room එක හදන්න බැරි වුණා. ආයෙත් try කරන්න."),
   });
 
   const join = useMutation({
     mutationFn: () => api.joinRoom({ guestId, code: joinCode.trim().toUpperCase(), name: name.trim(), color }),
     onSuccess: (r) => {
-      if (r.ok) { setRoomCode(joinCode.trim().toUpperCase()); setError(""); }
+      if (r.ok) { lastRoomRef.current = null; nullPollsRef.current = 0; setRoomCode(joinCode.trim().toUpperCase()); setError(""); }
       else setError(r.error ?? "Join වෙන්න බැරි වුණා.");
     },
     onError: () => setError("Join වෙන්න බැරි වුණා. ආයෙත් try කරන්න."),
@@ -93,6 +117,8 @@ export function App() {
   const leave = useMutation({
     mutationFn: () => api.leaveRoom({ guestId, code: roomCode ?? "" }),
     onSettled: () => {
+      lastRoomRef.current = null;
+      nullPollsRef.current = 0;
       setRoomCode(null);
       void queryClient.invalidateQueries({ queryKey: ["profile"] });
     },
@@ -305,6 +331,7 @@ export function App() {
               )}
             </ul>
 
+            {reconnecting && <p className="mt-3 rounded-xl bg-[#facc15]/20 px-3 py-2 text-center text-sm font-bold text-[#fde68a]">Connection එක ආයෙත් හදනවා… ⏳</p>}
             {error && <p role="alert" className="mt-3 rounded-xl bg-[#fb4d6d]/20 px-3 py-2 text-sm font-bold text-[#fda4af]">{error}</p>}
 
             {room?.isHost && room.status === "lobby" && (
