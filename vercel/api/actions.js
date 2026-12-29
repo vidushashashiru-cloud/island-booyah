@@ -3,22 +3,106 @@
 // The client POSTs { action, args } to ./actions and expects { data } back
 // (vercel.json rewrites /actions to this function).
 //
-// Storage is in-memory on the warm Node function instance (single region): rooms, chat, voice
-// clips and profiles live only as long as the instance does, and concurrent
-// instances do not share state. That is fine for casual play with bots or a
-// few friends, but durable/shared storage (e.g. Upstash Redis) is the next
-// step for reliable multiplayer and saved account details.
+// Storage: rooms and profiles are persisted as JSON in a private Vercel Blob
+// store (BLOB_READ_WRITE_TOKEN, connected to this project) so every function
+// instance sees the same state. The previous in-memory-only store lost rooms
+// whenever a request landed on a different warm instance — with two players
+// polling, the room vanished and both were kicked back to the lobby.
+// Reads use ?cache=0 for consistent (latest-write) reads on private blobs.
+// If the token is absent (local dev), it falls back to in-memory storage.
 
 const BOT_NAMES = ["Kavindu", "Nimal", "Sahan", "Tharindu", "Chamara", "Ruwan"];
 const BOT_COLORS = ["#38bdf8", "#4ade80", "#facc15", "#a78bfa", "#fb923c", "#f472b6"];
 const MAX_PLAYERS = 6;
+const ROOM_TTL_MS = 12 * 60 * 60 * 1000;
 
-const store = (globalThis.__booyahStore ??= {
+const mem = (globalThis.__booyahStore ??= {
   profiles: new Map(), // guestId -> {name,color,wins,kills,matches}
   rooms: new Map(), // code -> room
   msgSeq: 0,
 });
 
+// ---------- Vercel Blob (private) JSON store ----------
+const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN || "";
+const BLOB_API = process.env.BLOB_API_URL || "https://blob.vercel-storage.com";
+// Token format: vercel_blob_rw_<storeId>_<secret>; private blob host is
+// https://<storeId>.private.blob.vercel-storage.com/<pathname>
+const storeId = BLOB_TOKEN.split("_")[3] || "";
+const BLOB_HOST = process.env.BLOB_HOST_URL ||
+  (storeId ? `https://${storeId}.private.blob.vercel-storage.com` : "");
+
+async function blobGet(pathname) {
+  if (!BLOB_TOKEN || !BLOB_HOST) return null;
+  try {
+    const r = await fetch(`${BLOB_HOST}/${pathname}?cache=0`, {
+      headers: { authorization: `Bearer ${BLOB_TOKEN}` },
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+async function blobPut(pathname, obj) {
+  if (!BLOB_TOKEN) return false;
+  try {
+    const r = await fetch(`${BLOB_API}/?pathname=${encodeURIComponent(pathname)}`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${BLOB_TOKEN}`,
+        "x-api-version": "10",
+        "x-vercel-blob-access": "private",
+        "x-content-type": "application/json",
+        "x-add-random-suffix": "0",
+        "x-allow-overwrite": "1",
+        "x-cache-control-max-age": "0",
+      },
+      body: JSON.stringify(obj),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+const roomPath = (code) => `rooms/${code}.json`;
+const profilePath = (guestId) => `profiles/${encodeURIComponent(guestId)}.json`;
+
+async function loadRoom(code) {
+  const remote = await blobGet(roomPath(code));
+  if (remote) {
+    if (remote.deleted || Date.now() - (remote.updatedAt || 0) > ROOM_TTL_MS) {
+      mem.rooms.delete(code);
+      return null;
+    }
+    mem.rooms.set(code, remote);
+    return remote;
+  }
+  return mem.rooms.get(code) ?? null;
+}
+async function saveRoom(room) {
+  room.updatedAt = Date.now();
+  mem.rooms.set(room.code, room);
+  await blobPut(roomPath(room.code), room);
+}
+async function deleteRoom(code) {
+  mem.rooms.delete(code);
+  await blobPut(roomPath(code), { code, deleted: true, updatedAt: Date.now() });
+}
+async function loadProfile(guestId) {
+  const remote = await blobGet(profilePath(guestId));
+  if (remote && !remote.deleted) {
+    mem.profiles.set(guestId, remote);
+    return remote;
+  }
+  return mem.profiles.get(guestId) ?? null;
+}
+async function saveProfile(guestId) {
+  const p = mem.profiles.get(guestId);
+  if (p) await blobPut(profilePath(guestId), p);
+}
+
+// ---------- helpers ----------
 function makeCode() {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let out = "";
@@ -29,17 +113,21 @@ function makePublicId() {
   return `p-${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 6)}`;
 }
 const clampStr = (v, max) => String(v ?? "").slice(0, max);
+const normCode = (v) => clampStr(v, 8).trim().toUpperCase();
 
 function upsertProfile(guestId, name, color) {
-  const p = store.profiles.get(guestId) ?? { name, color, wins: 0, kills: 0, matches: 0 };
+  const p = mem.profiles.get(guestId) ?? { name, color, wins: 0, kills: 0, matches: 0 };
   p.name = name; p.color = color;
-  store.profiles.set(guestId, p);
+  mem.profiles.set(guestId, p);
 }
 function addMessage(room, playerKey, name, kind, text, voiceUrl = null) {
-  room.messages.push({
-    id: ++store.msgSeq, playerKey, name, kind, text, voiceUrl,
-    at: new Date().toISOString(),
-  });
+  const id = Math.max(Date.now(), ...room.messages.map((m) => m.id || 0)) + 1;
+  room.messages.push({ id, playerKey, name, kind, text, voiceUrl, at: new Date().toISOString() });
+  // Keep the room blob small: retain only the 3 most recent voice clips.
+  let voiceSeen = 0;
+  for (let i = room.messages.length - 1; i >= 0; i--) {
+    if (room.messages[i].kind === "voice" && ++voiceSeen > 3) room.messages.splice(i, 1);
+  }
   if (room.messages.length > 60) room.messages.splice(0, room.messages.length - 60);
 }
 function roomState(room, guestId) {
@@ -64,12 +152,12 @@ function roomState(room, guestId) {
     })),
   };
 }
-const getRoom = (args) => store.rooms.get(clampStr(args.code, 8).trim().toUpperCase()) ?? null;
 const member = (room, guestId) => room?.players.find((p) => p.playerKey === guestId) ?? null;
 
+// ---------- actions (room/profile pre-loaded into mem by the handler) ----------
 const actions = {
   getProfile(args) {
-    const p = store.profiles.get(args.guestId);
+    const p = mem.profiles.get(args.guestId);
     if (!p) return { profile: null };
     // Level/XP: +20/match, +10/kill, +50/win; 100 XP per level.
     const xp = p.matches * 20 + p.kills * 10 + p.wins * 50;
@@ -81,8 +169,8 @@ const actions = {
     const color = clampStr(args.color, 9) || "#fb4d6d";
     upsertProfile(args.guestId, name, color);
     let code = makeCode();
-    while (store.rooms.has(code)) code = makeCode();
-    store.rooms.set(code, {
+    while (mem.rooms.has(code)) code = makeCode();
+    mem.rooms.set(code, {
       code, hostKey: args.guestId, status: "lobby",
       startedAt: null, winnerName: null, bots: [], messages: [],
       players: [{
@@ -90,11 +178,10 @@ const actions = {
         x: 0, z: 0, ry: 0, hp: 100, alive: true, kills: 0, lastSeenMs: Date.now(),
       }],
     });
-    return { code };
+    return { code, __roomCode: code };
   },
 
-  joinRoom(args) {
-    const room = getRoom(args);
+  joinRoom(args, room) {
     if (!room) return { ok: false, error: "Room එක හම්බවුණේ නෑ. Code එක check කරන්න." };
     const name = clampStr(args.name, 20).trim() || "Player";
     const color = clampStr(args.color, 9) || "#fb4d6d";
@@ -109,17 +196,16 @@ const actions = {
         playerKey: args.guestId, publicId: makePublicId(), name, color,
         x: 0, z: 0, ry: 0, hp: 100, alive: true, kills: 0, lastSeenMs: Date.now(),
       });
+      addMessage(room, "system", "Game", "system", `${name} room එකට join වුණා 👋`);
     }
     return { ok: true, error: null };
   },
 
-  getRoom(args) {
-    const room = getRoom(args);
+  getRoom(args, room) {
     return { room: room ? roomState(room, args.guestId) : null };
   },
 
-  startMatch(args) {
-    const room = getRoom(args);
+  startMatch(args, room) {
     if (!room) return { ok: false, error: "Room එක නෑ." };
     if (room.hostKey !== args.guestId) return { ok: false, error: "Host ට විතරයි start කරන්න පුළුවන්." };
     const total = MAX_PLAYERS;
@@ -150,8 +236,7 @@ const actions = {
     return { ok: true, error: null };
   },
 
-  syncState(args) {
-    const room = getRoom(args);
+  syncState(args, room) {
     const me = member(room, args.guestId);
     if (!me) return { ok: false };
     Object.assign(me, {
@@ -170,8 +255,7 @@ const actions = {
     return { ok: true };
   },
 
-  reportHit(args) {
-    const room = getRoom(args);
+  reportHit(args, room) {
     if (!room || room.status !== "playing") return { ok: false, killed: false };
     const shooter = member(room, args.guestId);
     if (!shooter) return { ok: false, killed: false };
@@ -207,33 +291,30 @@ const actions = {
     return { ok: true, killed };
   },
 
-  finishMatch(args) {
-    const room = getRoom(args);
+  finishMatch(args, room) {
     if (!room || room.status !== "playing") return { ok: false };
     if (!member(room, args.guestId)) return { ok: false };
     room.status = "finished";
     room.winnerName = clampStr(args.winnerName, 24);
     for (const p of room.players) {
       upsertProfile(p.playerKey, p.name, p.color);
-      const prof = store.profiles.get(p.playerKey);
+      const prof = mem.profiles.get(p.playerKey);
       prof.matches += 1;
       prof.kills += p.kills;
       if (p.publicId === args.winnerKey) prof.wins += 1;
     }
     addMessage(room, "system", "Game", "system", `🏆 Winner: ${room.winnerName}! Booyah!`);
-    return { ok: true };
+    return { ok: true, __saveProfiles: room.players.map((p) => p.playerKey) };
   },
 
-  backToLobby(args) {
-    const room = getRoom(args);
+  backToLobby(args, room) {
     if (!room || room.hostKey !== args.guestId) return { ok: false };
     room.status = "lobby"; room.startedAt = null; room.winnerName = null; room.bots = [];
     room.players.forEach((p) => Object.assign(p, { hp: 100, alive: true, kills: 0 }));
     return { ok: true };
   },
 
-  sendChat(args) {
-    const room = getRoom(args);
+  sendChat(args, room) {
     const me = member(room, args.guestId);
     const text = clampStr(args.text, 120).trim();
     if (!me || !text) return { ok: false };
@@ -241,8 +322,7 @@ const actions = {
     return { ok: true };
   },
 
-  sendVoice(args) {
-    const room = getRoom(args);
+  sendVoice(args, room) {
     const me = member(room, args.guestId);
     if (!me) return { ok: false };
     const data = clampStr(args.dataBase64, 900_000);
@@ -252,17 +332,17 @@ const actions = {
     return { ok: true };
   },
 
-  leaveRoom(args) {
-    const room = getRoom(args);
+  leaveRoom(args, room) {
     if (!room) return { ok: true };
     room.players = room.players.filter((p) => p.playerKey !== args.guestId);
     if (room.hostKey === args.guestId && room.players[0]) {
       room.hostKey = room.players[0].playerKey;
     }
-    if (room.players.length === 0) store.rooms.delete(room.code);
     return { ok: true };
   },
 };
+
+const READ_ONLY = new Set(["getRoom", "getProfile"]);
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -281,7 +361,50 @@ export default async function handler(req, res) {
       res.status(400).json({ error: "bad guestId" });
       return;
     }
-    res.status(200).json({ data: fn(args) });
+
+    await loadProfile(args.guestId);
+    let code = args.code ? normCode(args.code) : null;
+    let room = code ? await loadRoom(code) : null;
+    // finishMatch credits every player's profile: load them all first.
+    if (body.action === "finishMatch" && room) {
+      await Promise.all(room.players.map((p) => loadProfile(p.playerKey)));
+    }
+
+    let result = fn(args, room);
+    if (result.__roomCode) { code = result.__roomCode; room = mem.rooms.get(code); }
+    const saveProfiles = result.__saveProfiles;
+    delete result.__roomCode;
+    delete result.__saveProfiles;
+
+    if (!READ_ONLY.has(body.action)) {
+      if (room && code) {
+        if (room.players.length === 0) {
+          await deleteRoom(code);
+        } else {
+          await saveRoom(room);
+          // Verify critical transitions survived a concurrent write; re-apply once.
+          if (body.action === "joinRoom" && result.ok) {
+            const check = await loadRoom(code);
+            if (check && !member(check, args.guestId)) {
+              result = fn(args, check);
+              if (result.ok) await saveRoom(check);
+            }
+          }
+          if (body.action === "startMatch" && result.ok) {
+            const check = await loadRoom(code);
+            if (check && check.status !== "playing") {
+              result = fn(args, check);
+              if (result.ok) await saveRoom(check);
+            }
+          }
+        }
+      }
+      await saveProfile(args.guestId);
+      if (saveProfiles) {
+        await Promise.all(saveProfiles.filter((id) => id !== args.guestId).map(saveProfile));
+      }
+    }
+    res.status(200).json({ data: result });
   } catch (err) {
     res.status(500).json({ error: String(err?.message ?? err) });
   }
