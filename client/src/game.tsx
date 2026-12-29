@@ -9,6 +9,23 @@ type Fighter = { key: string; name: string; color: string; x: number; z: number;
 const ISLAND_R = 60;
 const QUICK_CHAT = ["Come here! 🙋", "Enemy spotted! 👀", "Help me! 🆘", "Nice one! 🔥", "GG! 🏆", "Let's gooo! 🚀"];
 
+// Side-view rifle glyph (lucide has no gun icon) so the fire button reads
+// as a gun button at a glance.
+function GunIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 72 44" fill="currentColor" className={className} aria-hidden="true">
+      <polygon points="2,14 14,10 16,20 8,28 2,28" />
+      <rect x="14" y="12" width="44" height="7" rx="2" />
+      <rect x="56" y="14" width="14" height="3.5" />
+      <rect x="66" y="12.5" width="4" height="6.5" rx="1" />
+      <rect x="34" y="6" width="5" height="6" rx="1" />
+      <polygon points="34,19 42,19 40,34 32,34" />
+      <polygon points="20,19 26,19 23,31 17,31" />
+      <polygon points="48,19 53,19 52,27 47,27" />
+    </svg>
+  );
+}
+
 function zoneRadius(elapsed: number): number {
   if (elapsed < 25) return ISLAND_R;
   if (elapsed < 160) return ISLAND_R - ((elapsed - 25) / 135) * (ISLAND_R - 10);
@@ -930,14 +947,15 @@ export function Game({ code, guestId, roomRef, onExit }: {
         </div>
       )}
 
-      {/* HP bar */}
-      <div className="absolute bottom-44 left-1/2 w-48 -translate-x-1/2 pointer-events-none">
-        <div className="flex items-center gap-1.5 text-white drop-shadow">
+      {/* HP bar — above the joystick, clear of the right-hand buttons.
+          Ammo lives in a pill directly above the FIRE button (below). */}
+      <div className="absolute bottom-[10.75rem] left-5 w-32 rounded-2xl bg-[#0b1e3a]/70 px-2.5 py-1.5 pointer-events-none">
+        <div className="flex items-center gap-1.5 text-white">
           <Heart size={16} className="text-[#fb4d6d]" fill="#fb4d6d" />
           <span className="text-sm font-black">{hud.hp}</span>
-          <span className="ml-auto text-xs font-bold text-white/90">{hud.reloading ? "Reloading…" : `Ammo ${hud.ammo}`}</span>
+          <span className="text-[11px] font-bold text-white/80">HP</span>
         </div>
-        <div className="h-3 overflow-hidden rounded-full border border-white/60 bg-black/50">
+        <div className="mt-1 h-3 overflow-hidden rounded-full border border-white/60 bg-black/50">
           <div className={`h-full rounded-full transition-all duration-200 ${hud.hp > 35 ? "bg-[#4ade80]" : "bg-[#fb4d6d]"}`} style={{ width: `${hud.hp}%` }} />
         </div>
       </div>
@@ -973,15 +991,25 @@ export function Game({ code, guestId, roomRef, onExit }: {
             <ArrowUp size={24} />
           </button>
         </div>
-        <button type="button" aria-label="Fire"
-          onPointerDown={(e) => { e.preventDefault(); ctrl.current.firing = true; }}
-          onPointerUp={() => { ctrl.current.firing = false; }}
-          onPointerLeave={() => { ctrl.current.firing = false; }}
-          onPointerCancel={() => { ctrl.current.firing = false; }}
-          className="flex h-24 w-24 items-center justify-center rounded-full border-4 border-white/70 bg-[#fb4d6d] text-white shadow-2xl active:scale-95"
-          style={{ touchAction: "none" }}>
-          <Crosshair size={44} strokeWidth={2.6} />
-        </button>
+        <div className="flex flex-col items-center gap-2">
+          {/* Ammo counter — directly above FIRE, never behind the buttons */}
+          <div
+            className={`flex w-24 items-center justify-center whitespace-nowrap rounded-full bg-[#0b1e3a]/85 px-2 py-1 font-black text-[#facc15] shadow-lg pointer-events-none ${hud.reloading ? "text-[11px]" : "text-sm"}`}
+            aria-label={hud.reloading ? "Reloading" : `Ammo ${hud.ammo}`}
+          >
+            <span>{hud.reloading ? "RELOADING…" : `AMMO ${hud.ammo}`}</span>
+          </div>
+          <button type="button" aria-label="Fire"
+            onPointerDown={(e) => { e.preventDefault(); ctrl.current.firing = true; }}
+            onPointerUp={() => { ctrl.current.firing = false; }}
+            onPointerLeave={() => { ctrl.current.firing = false; }}
+            onPointerCancel={() => { ctrl.current.firing = false; }}
+            className="flex h-24 w-24 flex-col items-center justify-center gap-0.5 rounded-full border-4 border-white/80 bg-[#fb4d6d] text-white shadow-2xl active:scale-95"
+            style={{ touchAction: "none" }}>
+            <GunIcon className="pointer-events-none w-14 drop-shadow" />
+            <span className="pointer-events-none text-lg font-black leading-none tracking-[0.2em] drop-shadow">FIRE</span>
+          </button>
+        </div>
       </div>
 
       {/* Quick chat panel */}
